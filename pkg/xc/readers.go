@@ -155,9 +155,17 @@ func (i *Interface) dplReader(in io.ReadSeeker) (devices map[int]*Device, datapo
 	for len(textList) > 0 {
 		id := binary.LittleEndian.Uint16(textList[:2])
 		length := int(textList[2])
-		name := textList[3:length]
+		if length < 3 || length > len(textList) {
+			return nil, nil, errors.WithStack(ErrUnknownDPLFormat)
+		}
 
-		locationName[id] = string(name)
+		// Location names use the same Windows-1252 encoding as device names.
+		name, err := dec.Bytes(bytes.Trim(textList[3:length], "\x00"))
+		if err != nil {
+			return nil, nil, errors.WithStack(err)
+		}
+
+		locationName[id] = strings.TrimSpace(string(name))
 
 		textList = textList[length:]
 	}
@@ -218,10 +226,13 @@ func (i *Interface) dplReader(in io.ReadSeeker) (devices map[int]*Device, datapo
 
 				//log.Printf("SW version [%d, %d]", extendedEntry[53], extendedEntry[54])
 				if extendedEntry[55] != 0 {
-					location := fmt.Sprintf("%s, %s, %s",
-						locationName[binary.LittleEndian.Uint16(extendedEntry[56:58])],
-						locationName[binary.LittleEndian.Uint16(extendedEntry[59:61])],
-						locationName[binary.LittleEndian.Uint16(extendedEntry[62:64])])
+					var parts []string
+					for _, off := range []int{56, 59, 62} {
+						if n := locationName[binary.LittleEndian.Uint16(extendedEntry[off:off+2])]; n != "" {
+							parts = append(parts, n)
+						}
+					}
+					location := strings.Join(parts, ", ")
 
 					log.Printf("Level: %d.%d.%d, location %s",
 						extendedEntry[55], extendedEntry[58], extendedEntry[61],
