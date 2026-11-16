@@ -29,8 +29,10 @@ Older actuators only report their state when it changes, so after a
 restart it is unknown until someone uses them.  Add `--request-status`
 (or set `REQUEST_STATUS=true`) to ask every switch, dimmer and shutter
 for its state at startup.  Requests are sent one at a time, 300 ms
-apart, to spare the CI's RF time account.  Regular status replies are
-not routed, so actuators out of the CI's direct range may not answer.
+apart, to spare the CI's RF time account.  Actuators that haven't
+answered after 3 seconds are asked once more; any still silent are
+logged.  Regular status replies are not routed, so actuators out of the
+CI's direct range may not answer.
 
 xComfort is a wireless European home automation system, using the
 868,3MHz band.  The system is closed source.  This code was reverse

@@ -3,6 +3,8 @@ package xc
 import (
 	"log"
 	"strconv"
+	"sync/atomic"
+	"time"
 )
 
 // Device represents an xComfort device
@@ -15,31 +17,35 @@ type Device struct {
 	battery      BatteryState
 	iface        *Interface
 	datapoints   []*Datapoint
+
+	// Unix nanoseconds of the last message from this device. Written by
+	// the event loop, read by status requests, so accessed atomically.
+	lastHeard int64
 }
 
-func (d Device) IsSwitchingActuator() bool {
+func (d *Device) IsSwitchingActuator() bool {
 	return d.deviceType == DT_CSAx_01 ||
 		d.deviceType == DT_CSAU_0101 ||
 		d.deviceType == DT_CBEU_0201
 }
 
-func (d Device) IsHeatingActuator() bool {
+func (d *Device) IsHeatingActuator() bool {
 	return d.deviceType == DT_CHAX_010x
 }
 
-func (d Device) IsDimmingActuator() bool {
+func (d *Device) IsDimmingActuator() bool {
 	return d.deviceType == DT_CDAx_01 ||
 		d.deviceType == DT_CDAx_01NG ||
 		d.deviceType == DT_CAAE_01
 }
 
-func (d Device) IsShutter() bool {
+func (d *Device) IsShutter() bool {
 	return d.deviceType == DT_CJAU_0101 ||
 		d.deviceType == DT_CJAU_0102 ||
 		d.deviceType == DT_CJAU_0104
 }
 
-func (d Device) IsBatteryOperated() bool {
+func (d *Device) IsBatteryOperated() bool {
 	return d.deviceType == DT_CTAA_01 ||
 		d.deviceType == DT_CTAA_02 ||
 		d.deviceType == DT_CTAA_04 ||
@@ -58,7 +64,7 @@ func (d Device) IsBatteryOperated() bool {
 		d.deviceType == DT_CDWA_013x
 }
 
-func (d Device) ReportsPower() bool {
+func (d *Device) ReportsPower() bool {
 	switch {
 	case d.deviceType == DT_CDAx_01NG:
 		return true
@@ -71,15 +77,15 @@ func (d Device) ReportsPower() bool {
 	return false
 }
 
-func (d Device) Type() DeviceType {
+func (d *Device) Type() DeviceType {
 	return d.deviceType
 }
 
-func (d Device) SerialNumber() int {
+func (d *Device) SerialNumber() int {
 	return d.serialNumber
 }
 
-func (d Device) Name() string {
+func (d *Device) Name() string {
 	if d.name == "" {
 		return strconv.Itoa(d.SerialNumber())
 	}
@@ -109,6 +115,7 @@ func (d *Device) setName(name string) {
 }
 
 func (d *Device) setRssi(h Handler, rssi SignalStrength) {
+	atomic.StoreInt64(&d.lastHeard, time.Now().UnixNano())
 	d.rssi = rssi
 	h.Rssi(d, int(rssi))
 }
@@ -142,6 +149,7 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 		return errMsgNotHandled
 	}
 
+	atomic.StoreInt64(&d.lastHeard, time.Now().UnixNano())
 	d.subtype = data[1]
 	switch {
 	case d.IsDimmingActuator():
@@ -159,4 +167,9 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 	}
 
 	return nil
+}
+
+// heardSince reports whether the device has sent anything since t.
+func (d *Device) heardSince(t time.Time) bool {
+	return atomic.LoadInt64(&d.lastHeard) >= t.UnixNano()
 }
