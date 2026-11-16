@@ -10,7 +10,7 @@ import (
 
 // statusReplyGrace is how long to wait after the last request before
 // deciding which actuators stayed silent.
-const statusReplyGrace = 3 * time.Second
+var statusReplyGrace = 3 * time.Second
 
 // RequestStatus asks a mains-powered actuator to report its current
 // state. The answer arrives as a regular status (or extended status)
