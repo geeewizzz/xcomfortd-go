@@ -725,11 +725,18 @@ static int set_report(hid_device *dev, IOHIDReportType type, const unsigned char
 	}
 
 	if (!dev->disconnected) {
-		res = IOHIDDeviceSetReport(dev->device_handle,
-					   type,
-					   data[0], /* Report ID*/
-					   data_to_send, length_to_send);
-
+		/* xcomfortd-go: the stick occasionally rejects a report with
+		   kIOReturnError while busy; retry a few times before failing. */
+		int attempt;
+		for (attempt = 0; attempt < 5; attempt++) {
+			res = IOHIDDeviceSetReport(dev->device_handle,
+						   type,
+						   data[0], /* Report ID*/
+						   data_to_send, length_to_send);
+			if (res == kIOReturnSuccess || dev->disconnected)
+				break;
+			usleep(20000);
+		}
 		if (res == kIOReturnSuccess) {
 			return length;
 		}

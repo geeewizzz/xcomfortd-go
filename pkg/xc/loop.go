@@ -31,8 +31,12 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 				log.Printf("read failed: %+v", errors.WithStack(err))
 				return
 			} else if n > 0 {
-				if buf[0] > 0 {
-					input <- buf[1:buf[0]]
+				if l := int(buf[0]); l > 1 && l <= n {
+					// Copy: buf is reused by the next Read while the
+					// event loop may still be processing this message.
+					msg := make([]byte, l-1)
+					copy(msg, buf[1:l])
+					input <- msg
 				} else {
 					log.Printf("Ignoring unexpected input [%s]", hex.EncodeToString(buf[:n]))
 				}
