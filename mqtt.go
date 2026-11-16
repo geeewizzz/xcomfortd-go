@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/karloygard/xcomfortd-go/pkg/xc"
@@ -159,7 +160,13 @@ func (r *MqttRelay) switchCallback(c mqtt.Client, msg mqtt.Message) {
 	if datapoint := r.Datapoint(dp); datapoint != nil {
 		log.Printf("MQTT message; topic: '%s', message: '%s'\n", msg.Topic(), string(msg.Payload()))
 
-		on := string(msg.Payload()) == "true"
+		on, ok := parseSwitchPayload(msg.Payload())
+		if !ok {
+			// Previously anything but "true" switched the load off, so
+			// "ON" or "1" turned lights off.
+			log.Printf("Ignoring unrecognised switch payload '%s' for datapoint %d", string(msg.Payload()), dp)
+			return
+		}
 
 		if _, err := datapoint.Switch(r.ctx, on); err != nil {
 			log.Printf("WARNING: command for datapoint %d failed, state now unknown: %v", dp, err)
@@ -390,4 +397,16 @@ func (r *MqttRelay) subscribe(topic string, callback mqtt.MessageHandler) {
 			log.Println(t.Error())
 		}
 	}()
+}
+
+// parseSwitchPayload accepts the usual MQTT on/off spellings, ignoring
+// case and surrounding whitespace. ok is false for anything else.
+func parseSwitchPayload(payload []byte) (on, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(string(payload))) {
+	case "true", "on", "1":
+		return true, true
+	case "false", "off", "0":
+		return false, true
+	}
+	return false, false
 }

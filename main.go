@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -146,20 +147,25 @@ func openDevices(c *cli.Context) (err error) {
 	}
 
 	var wg sync.WaitGroup
+	var failed atomic.Int32
 	for i := range devices {
 		dev := devices[i]
 		wg.Add(1)
 		go func(id int) {
+			defer wg.Done()
 			if err := run(ctx, dev, c, id); err != nil {
-				log.Println(err)
-				cancel()
+				// Only this CI stops; the others keep running.
+				log.Printf("CI %d stopped: %+v", id, err)
+				failed.Add(1)
 			}
-			wg.Done()
 		}(i)
 	}
 
 	wg.Wait()
 
+	if n := int(failed.Load()); n == len(devices) {
+		return errors.Errorf("all %d CIs failed", n)
+	}
 	return nil
 }
 
@@ -191,55 +197,83 @@ func run(ctx context.Context, conn io.ReadWriteCloser,
 	}
 	defer relay.Close()
 
+	ciCtx, cancelCI := context.WithCancel(ctx)
+	defer cancelCI()
+
+	startupErr := make(chan error, 1)
 	go func() {
-		// Some sanity checking
-		hwrev, rfrev, fwrev, err := relay.Revision()
+		err := startup(ciCtx, relay, cliContext)
 		if err != nil {
-			log.Fatalf("%+v", err)
+			// End only this CI; other CIs keep running.
+			log.Printf("CI %d: startup failed: %+v", id, err)
+			cancelCI()
 		}
-		log.Printf("CI HW/RF/FW revision: %d, %.1f, %d",
-			hwrev, float32(rfrev)/10, fwrev)
-		if rfrev < 90 {
-			log.Println("This software may not work well with RF Revision < 9.0")
-		}
-
-		rf, fw, err := relay.Release()
-		if err != nil {
-			log.Fatalf("%+v", err)
-		}
-		log.Printf("CI RF/Firmware release: %.2f, %.2f", rf, fw)
-
-		serial, err := relay.Serial()
-		if err != nil {
-			log.Fatalf("%+v", err)
-		}
-		log.Printf("CI serial number: %d", serial)
-
-		if err := relay.SetOKMRF(); err != nil {
-			log.Fatalf("%+v", err)
-		}
-		if err := relay.SetRfSeqNo(); err != nil {
-			log.Fatalf("%+v", err)
-		}
-
-		if cliContext.Bool("eprom") {
-			if err := relay.RequestDPL(ctx); err != nil {
-				log.Fatalf("%+v", err)
-			}
-		}
-
-		if err := relay.HADiscoveryAdd(); err != nil {
-			log.Fatalf("%+v", err)
-		}
-
-		if cliContext.Bool("request-status") {
-			// Older actuators only report on change; without this their
-			// state stays unknown until someone touches them.
-			relay.RequestAllStatus(ctx, statusRequestInterval)
-		}
+		startupErr <- err
 	}()
 
 	defer relay.HADiscoveryRemove()
 
-	return relay.Run(ctx, conn)
+	if err := relay.Run(ciCtx, conn); err != nil {
+		return err
+	}
+	// Run returned cleanly, so either the process is shutting down or
+	// startup failed and cancelled this CI; report which.
+	select {
+	case err := <-startupErr:
+		return err
+	case <-ctx.Done():
+		return nil
+	}
+}
+
+// startup runs the CI handshake, loads the datapoint list and announces
+// the devices. Any error is returned instead of exiting the process.
+func startup(ctx context.Context, relay *MqttRelay, cliContext *cli.Context) error {
+	// Some sanity checking
+	hwrev, rfrev, fwrev, err := relay.Revision()
+	if err != nil {
+		return err
+	}
+	log.Printf("CI HW/RF/FW revision: %d, %.1f, %d",
+		hwrev, float32(rfrev)/10, fwrev)
+	if rfrev < 90 {
+		log.Println("This software may not work well with RF Revision < 9.0")
+	}
+
+	rf, fw, err := relay.Release()
+	if err != nil {
+		return err
+	}
+	log.Printf("CI RF/Firmware release: %.2f, %.2f", rf, fw)
+
+	serial, err := relay.Serial()
+	if err != nil {
+		return err
+	}
+	log.Printf("CI serial number: %d", serial)
+
+	if err := relay.SetOKMRF(); err != nil {
+		return err
+	}
+	if err := relay.SetRfSeqNo(); err != nil {
+		return err
+	}
+
+	if cliContext.Bool("eprom") {
+		if err := relay.RequestDPL(ctx); err != nil {
+			return err
+		}
+	}
+
+	if err := relay.HADiscoveryAdd(); err != nil {
+		return err
+	}
+
+	if cliContext.Bool("request-status") {
+		// Older actuators only report on change; without this their
+		// state stays unknown until someone touches them.
+		relay.RequestAllStatus(ctx, statusRequestInterval)
+	}
+
+	return nil
 }

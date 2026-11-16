@@ -47,7 +47,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 
 	var txWaiters waithandler
 	var configWaiter, extendedWaiter chan []byte
-	var extendedRequest []byte
+	var extendedRequest, configRequest []byte
 
 	defer func() {
 		txWaiters.Close()
@@ -81,6 +81,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 		case o := <-i.configCommandChan:
 			// Send CONFIG command
 			configWaiter = o.responseCh
+			configRequest = o.command
 			if i.verbose {
 				log.Printf("CONFIG: [%s]", hex.EncodeToString(o.command))
 			}
@@ -139,15 +140,18 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 				case MGW_STT_OK:
 					switch in[2] {
 					case STATUS_OK_MRF:
-						switch in[4] {
-						case STATUS_DATA_OKMRF_NOINFO,
-							STATUS_DATA_OKMRF_ACK_DIRECT,
-							STATUS_DATA_OKMRF_ACK_ROUTED:
-							txWaiters.Resume(in[1:], int(in[3]>>4))
+						// Every OK_MRF completes the command. Previously only
+						// NOINFO, ACK_DIRECT and ACK_ROUTED did, so other ack
+						// types waited 10 s and were resent twice.
+						if in[4] == STATUS_DATA_OKMRF_DPREMOVED {
+							log.Printf("CI reports the datapoint for TX seq %x was removed from its actuator", in[3]>>4)
 						}
+						txWaiters.Resume(in[1:], int(in[3]>>4))
 					case STATUS_OK_CONFIG:
 						// doesn't matter what we return here
-						if configWaiter != nil {
+						if !configReplyMatches(configRequest, in) {
+							log.Printf("Ignoring stale config reply [%s]", hex.EncodeToString(in))
+						} else if configWaiter != nil {
 							configWaiter <- in[2:]
 							configWaiter = nil
 						}
@@ -168,7 +172,9 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 					MGW_STT_SEND_OK_MRF,
 					MCI_STT_COUNTER_RX,
 					MCI_STT_COUNTER_TX:
-					if configWaiter != nil {
+					if !configReplyMatches(configRequest, in) {
+						log.Printf("Ignoring stale config reply [%s]", hex.EncodeToString(in))
+					} else if configWaiter != nil {
 						configWaiter <- in[2:]
 						configWaiter = nil
 					}
@@ -309,6 +315,47 @@ func extendedReplyMatches(req, reply []byte) bool {
 		return reply[1] == MCI_ET_REPLY &&
 			len(req) >= 6 && len(reply) >= 6 &&
 			bytes.Equal(req[2:6], reply[2:6])
+	}
+	return false
+}
+
+// configReplyMatches reports whether a STATUS reply answers the
+// outstanding CONFIG request. req is [MCI_PT_CONFIG, type, mode] and
+// reply starts with [MCI_PT_STATUS, stt, ...]. Get requests are answered
+// with the matching data status (RELEASE also echoes the mode); set
+// requests with STATUS_OK_CONFIG.
+func configReplyMatches(req, reply []byte) bool {
+	if len(req) < 3 || len(reply) < 3 {
+		return false
+	}
+	confType, mode := req[1], req[2]
+	stt := reply[1]
+
+	if stt == MGW_STT_OK {
+		return reply[2] == STATUS_OK_CONFIG && !configHasDataReply(confType)
+	}
+
+	switch confType {
+	case CONF_SERIAL:
+		return stt == MGW_STT_SERIAL
+	case CONF_RELEASE:
+		return stt == MGW_STT_RELEASE && reply[2] == mode
+	case CONF_COUNTER_RX:
+		return stt == MCI_STT_COUNTER_RX
+	case CONF_COUNTER_TX:
+		return stt == MCI_STT_COUNTER_TX
+	case CONF_SEND_OK_MRF:
+		return stt == MGW_STT_SEND_OK_MRF
+	}
+	return false
+}
+
+// configHasDataReply reports whether a CONFIG type is answered with a
+// data status rather than STATUS_OK_CONFIG.
+func configHasDataReply(confType byte) bool {
+	switch confType {
+	case CONF_SERIAL, CONF_RELEASE, CONF_COUNTER_RX, CONF_COUNTER_TX:
+		return true
 	}
 	return false
 }
