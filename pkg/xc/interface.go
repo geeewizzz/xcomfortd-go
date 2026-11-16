@@ -25,6 +25,9 @@ type Interface struct {
 
 	setupChan chan datapoints
 
+	// If set, the EEPROM datapoint list is cached in this file.
+	dplCachePath string
+
 	verbose bool
 	handler Handler
 }

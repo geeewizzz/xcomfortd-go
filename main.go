@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -82,6 +84,11 @@ func main() {
 		&cli.StringSliceFlag{
 			Name:  "host",
 			Usage: "Host names/IP addresses of ECI",
+		},
+		&cli.StringFlag{
+			Name:    "dpl-cache",
+			Usage:   "Directory to cache the eprom datapoint list in (speeds up restarts)",
+			EnvVars: []string{"DPL_CACHE"},
 		},
 		&cli.BoolFlag{
 			Name:    "request-status",
@@ -251,6 +258,11 @@ func startup(ctx context.Context, relay *MqttRelay, cliContext *cli.Context) err
 		return err
 	}
 	log.Printf("CI serial number: %d", serial)
+
+	if dir := cliContext.String("dpl-cache"); dir != "" {
+		// One file per CI, so several sticks can share a directory.
+		relay.SetDPLCache(filepath.Join(dir, fmt.Sprintf("dpl-%d.json", serial)))
+	}
 
 	if err := relay.SetOKMRF(); err != nil {
 		return err

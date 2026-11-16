@@ -12,11 +12,13 @@ import (
 type stickDplReader struct {
 	i        *Interface
 	position uint32
+	rec      *recorder // optional; collects replies for the DPL cache
 }
 
 func (d *stickDplReader) Read(p []byte) (n int, err error) {
 	var data []byte
-	if d.position == 0 {
+	start := d.position == 0
+	if start {
 		if data, err = d.i.sendExtendedCommand([]byte{MCI_ET_REQU_DPL, 0, 0, 0, 0, 0, 0}); err != nil {
 			return 0, err
 		}
@@ -35,7 +37,11 @@ func (d *stickDplReader) Read(p []byte) (n int, err error) {
 	}
 
 	copied := copy(p, data[7:])
-	d.position = binary.LittleEndian.Uint32(data[1:5]) + uint32(copied)
+	addr := binary.LittleEndian.Uint32(data[1:5])
+	d.position = addr + uint32(copied)
+	if d.rec != nil {
+		d.rec.record(addr, data[7:7+copied], start)
+	}
 
 	return copied, nil
 }
@@ -61,7 +67,32 @@ func (i *Interface) RequestDPL(ctx context.Context) error {
 	i.extendedMutex.Lock()
 	defer i.extendedMutex.Unlock()
 
-	devs, dps, err := i.dplReader(&stickDplReader{i, 0})
+	var devs map[int]*Device
+	var dps map[byte]*Datapoint
+	var err error
+	source := "eprom"
+
+	if i.dplCachePath != "" {
+		if cached, why := i.cachedDPL(); cached != nil {
+			if devs, dps, err = i.dplReader(cached); err == nil {
+				source = "cache " + i.dplCachePath
+			} else {
+				log.Printf("Cached datapoint list unusable (%v); reading from eprom", err)
+			}
+		} else {
+			log.Printf("Not using datapoint cache: %s; reading from eprom", why)
+		}
+	}
+
+	if source == "eprom" {
+		rec := &recorder{cache: dplCache{Version: dplCacheVersion}}
+		devs, dps, err = i.dplReader(&stickDplReader{i: i, rec: rec})
+		if err == nil && i.dplCachePath != "" {
+			if serr := rec.cache.save(i.dplCachePath); serr != nil {
+				log.Printf("Could not save datapoint cache: %v", serr)
+			}
+		}
+	}
 	if err != nil {
 		if errors.Is(err, ErrUnknown) {
 			log.Printf("Warning: CI doesn't support extended commands, " +
@@ -74,7 +105,7 @@ func (i *Interface) RequestDPL(ctx context.Context) error {
 	done := make(chan bool, 1)
 	i.setupChan <- datapoints{devs, dps, done}
 
-	log.Printf("Read datapoint list from eprom in %s", time.Since(start))
+	log.Printf("Read datapoint list from %s in %s", source, time.Since(start))
 
 	select {
 	case <-ctx.Done():

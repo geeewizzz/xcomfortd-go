@@ -34,6 +34,13 @@ answered after 3 seconds are asked once more; any still silent are
 logged.  Regular status replies are not routed, so actuators out of the
 CI's direct range may not answer.
 
+Reading the datapoint list from the eprom takes a while (about 1m40s
+for 67 datapoints).  Add `--dpl-cache <dir>` (or set `DPL_CACHE`) to
+keep a copy in that directory, one file per CI.  At startup only the
+list's headers are read from the CI; they include the time MRF last
+wrote the list, so if they match the cache the list is loaded from it,
+and otherwise it is read in full and the cache is refreshed.
+
 xComfort is a wireless European home automation system, using the
 868,3MHz band.  The system is closed source.  This code was reverse
 engineered from a variety of sources, without documentation from Eaton,
