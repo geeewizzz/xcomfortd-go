@@ -21,3 +21,5 @@ require (
 	github.com/xrash/smetrics v0.0.0-20250705151800-55b8f293f342 // indirect
 	golang.org/x/net v0.46.0 // indirect
 )
+
+replace github.com/karalabe/hid => ./third_party/hid
