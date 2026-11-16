@@ -22,7 +22,7 @@ const (
 	dpFilenameEnvVar = "DATAPOINT_FILENAME"
 	mqttServerEnvVar = "MQTT_SERVER"
 
-	appVersion = "0.74"
+	appVersion = "0.74-dev"
 
 	// Gap between startup status requests, to spare the RF time account.
 	statusRequestInterval = 300 * time.Millisecond

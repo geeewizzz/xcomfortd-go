@@ -1,0 +1,75 @@
+#!/usr/bin/with-contenv bashio
+# Same options as the official xComfort add-on, plus request_status and
+# dpl_cache.
+
+set -e
+
+CONFIG_PATH=/config
+
+MQTT_CLIENT_ID="$(bashio::config 'mqtt_client_id')"
+MQTT_HOST=$(bashio::services mqtt "host")
+MQTT_PORT=$(bashio::services mqtt "port")
+MQTT_USER=$(bashio::services mqtt "username")
+MQTT_PASSWORD=$(bashio::services mqtt "password")
+
+DATAPOINTS_FILE="$(bashio::config 'datapoints_file')"
+EPROM="$(bashio::config 'eprom')"
+HA_DISCOVERY="$(bashio::config 'ha_discovery')"
+HA_DISCOVERY_PREFIX="$(bashio::config 'ha_discovery_prefix')"
+HA_DISCOVERY_REMOVE="$(bashio::config 'ha_discovery_remove')"
+VERBOSE="$(bashio::config 'verbose')"
+HIDAPI="$(bashio::config 'use_hidapi')"
+ECI_HOSTS="$(bashio::config 'eci_hosts')"
+REQUEST_STATUS="$(bashio::config 'request_status')"
+DPL_CACHE="$(bashio::config 'dpl_cache')"
+
+# Pass the broker URL through the environment so it never appears in the
+# process list or the log.
+export MQTT_SERVER="tcp://${MQTT_USER}:${MQTT_PASSWORD}@${MQTT_HOST}:${MQTT_PORT}"
+
+set -- xcomfortd \
+    --client-id "${MQTT_CLIENT_ID}" \
+    --hadiscoveryprefix "${HA_DISCOVERY_PREFIX}"
+
+if [ "$EPROM" = "true" ]; then
+    set -- "$@" --eprom
+fi
+
+if [ "$DATAPOINTS_FILE" != "" ]; then
+    set -- "$@" --file "${CONFIG_PATH}/${DATAPOINTS_FILE}"
+fi
+
+if [ "$HA_DISCOVERY" = "true" ]; then
+    set -- "$@" --hadiscovery
+fi
+
+if [ "$HA_DISCOVERY_REMOVE" = "true" ]; then
+    set -- "$@" --hadiscoveryremove
+fi
+
+if [ "$VERBOSE" = "true" ]; then
+    set -- "$@" --verbose
+fi
+
+for i in $ECI_HOSTS; do
+    set -- "$@" --host "$i"
+done
+
+if [ "$HIDAPI" = "true" ]; then
+    set -- "$@" --hidapi
+fi
+
+if [ "$REQUEST_STATUS" = "true" ]; then
+    set -- "$@" --request-status
+fi
+
+if [ "$DPL_CACHE" = "true" ]; then
+    # /data survives add-on restarts and updates.
+    set -- "$@" --dpl-cache /data/dpl-cache
+fi
+
+bashio::log.info "Starting $(xcomfortd --version)"
+bashio::log.info "MQTT broker ${MQTT_HOST}:${MQTT_PORT} as ${MQTT_USER}"
+bashio::log.info "$*"
+
+exec "$@"
