@@ -1,6 +1,7 @@
 package xc
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"io"
@@ -46,6 +47,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 
 	var txWaiters waithandler
 	var configWaiter, extendedWaiter chan []byte
+	var extendedRequest []byte
 
 	defer func() {
 		txWaiters.Close()
@@ -89,6 +91,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 		case o := <-i.extendedCommandChan:
 			// Send EXTENDED command
 			extendedWaiter = o.responseCh
+			extendedRequest = o.command
 			if i.verbose {
 				log.Printf("EXTENDED: [%s]", hex.EncodeToString(o.command))
 			}
@@ -188,7 +191,11 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 					}()
 
 				case MCI_ET_REPLY, MCI_ET_SEND_DPL:
-					if extendedWaiter != nil {
+					if !extendedReplyMatches(extendedRequest, in) {
+						// A late or duplicated reply to an earlier request; handing it
+						// to the current waiter would splice wrong bytes into the DPL.
+						log.Printf("Ignoring stale extended reply [%s]", hex.EncodeToString(in))
+					} else if extendedWaiter != nil {
 						extendedWaiter <- in[1:]
 						extendedWaiter = nil
 					}
@@ -222,7 +229,7 @@ func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, 
 	defer i.txSemaphore.Release(1)
 
 	for retry := 0; ; retry++ {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.txCommandChan <- request{append([]byte{byte(MCI_PT_TX)}, command...), waitCh}
 		res := <-waitCh
 
@@ -250,7 +257,7 @@ func (i *Interface) sendConfigCommand(command []byte) ([]byte, error) {
 	defer i.configMutex.Unlock()
 
 	for {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.configCommandChan <- request{append([]byte{byte(MCI_PT_CONFIG)}, command...), waitCh}
 
 		select {
@@ -268,7 +275,7 @@ func (i *Interface) sendConfigCommand(command []byte) ([]byte, error) {
 
 func (i *Interface) sendExtendedCommand(command []byte) ([]byte, error) {
 	for {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.extendedCommandChan <- request{append([]byte{byte(MCI_PT_EXTENDED)}, command...), waitCh}
 
 		select {
@@ -286,4 +293,22 @@ func (i *Interface) sendExtendedCommand(command []byte) ([]byte, error) {
 			log.Println("Stick didn't respond after five seconds, retrying command")
 		}
 	}
+}
+
+// extendedReplyMatches reports whether an EXTENDED reply answers the
+// outstanding request. req and reply both start with MCI_PT_EXTENDED.
+// Replies to MCI_ET_RD echo the requested address in bytes 2-5.
+func extendedReplyMatches(req, reply []byte) bool {
+	if len(req) < 2 || len(reply) < 2 {
+		return false
+	}
+	switch req[1] {
+	case MCI_ET_REQU_DPL:
+		return reply[1] == MCI_ET_SEND_DPL
+	case MCI_ET_RD:
+		return reply[1] == MCI_ET_REPLY &&
+			len(req) >= 6 && len(reply) >= 6 &&
+			bytes.Equal(req[2:6], reply[2:6])
+	}
+	return false
 }
