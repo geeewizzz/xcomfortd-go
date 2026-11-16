@@ -25,6 +25,13 @@ Typical invocation:
 
     ./xcomfortd-go -v -e -s tcp://user:password@mqtthost:1883
 
+Older actuators only report their state when it changes, so after a
+restart it is unknown until someone uses them.  Add `--request-status`
+(or set `REQUEST_STATUS=true`) to ask every switch, dimmer and shutter
+for its state at startup.  Requests are sent one at a time, 300 ms
+apart, to spare the CI's RF time account.  Regular status replies are
+not routed, so actuators out of the CI's direct range may not answer.
+
 xComfort is a wireless European home automation system, using the
 868,3MHz band.  The system is closed source.  This code was reverse
 engineered from a variety of sources, without documentation from Eaton,

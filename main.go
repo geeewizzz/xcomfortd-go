@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/pkg/errors"
 	"github.com/urfave/cli/v2"
@@ -19,6 +20,9 @@ const (
 	mqttServerEnvVar = "MQTT_SERVER"
 
 	appVersion = "0.74"
+
+	// Gap between startup status requests, to spare the RF time account.
+	statusRequestInterval = 300 * time.Millisecond
 )
 
 func main() {
@@ -77,6 +81,12 @@ func main() {
 		&cli.StringSliceFlag{
 			Name:  "host",
 			Usage: "Host names/IP addresses of ECI",
+		},
+		&cli.BoolFlag{
+			Name:    "request-status",
+			Aliases: []string{"rs"},
+			Usage:   "Ask every actuator for its current state at startup",
+			EnvVars: []string{"REQUEST_STATUS"},
 		},
 	}
 	app.Action = openDevices
@@ -220,6 +230,12 @@ func run(ctx context.Context, conn io.ReadWriteCloser,
 
 		if err := relay.HADiscoveryAdd(); err != nil {
 			log.Fatalf("%+v", err)
+		}
+
+		if cliContext.Bool("request-status") {
+			// Older actuators only report on change; without this their
+			// state stays unknown until someone touches them.
+			relay.RequestAllStatus(ctx, statusRequestInterval)
 		}
 	}()
 
