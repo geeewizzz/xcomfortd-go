@@ -317,6 +317,12 @@ func startup(ctx context.Context, relay *MqttRelay, cliContext *cli.Context) err
 					return
 				case <-t.C:
 					relay.RequestAllStatus(ctx, statusRequestInterval)
+					// Devices may have reported their model since the
+					// last discovery; this adds or removes their power
+					// sensors accordingly.
+					if err := relay.HADiscoveryAdd(); err != nil {
+						log.Printf("Re-sending discovery failed: %v", err)
+					}
 				}
 			}
 		}()

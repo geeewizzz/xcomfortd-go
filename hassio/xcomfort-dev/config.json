@@ -1,6 +1,6 @@
 {
     "name": "xComfort (dev)",
-    "version": "0.74-dev.3",
+    "version": "0.74-dev.4",
     "slug": "xcomfort_dev",
     "description": "Eaton xComfort to MQTT gateway, built from the local dev branch",
     "startup": "application",
