@@ -13,7 +13,9 @@ import (
 )
 
 func (r *MqttRelay) addDevice(topic, addMsg, removeMsg string) {
-	r.client.Publish(topic, 1, false, addMsg)
+	// Queued like state updates: this also runs on the CI event loop
+	// (power sensors are announced when the first value arrives).
+	r.publish(topic, false, addMsg)
 }
 
 func (r *MqttRelay) removeDevice(topic, addMsg, removeMsg string) {
