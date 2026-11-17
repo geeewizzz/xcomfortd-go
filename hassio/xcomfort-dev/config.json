@@ -1,6 +1,6 @@
 {
     "name": "xComfort (dev)",
-    "version": "0.74-dev.2",
+    "version": "0.74-dev.3",
     "slug": "xcomfort_dev",
     "description": "Eaton xComfort to MQTT gateway, built from the local dev branch",
     "startup": "application",
@@ -32,7 +32,8 @@
         "use_hidapi": false,
         "eci_hosts": [],
         "request_status": true,
-        "dpl_cache": true
+        "dpl_cache": true,
+        "status_interval_hours": 3
     },
     "schema": {
         "mqtt_client_id": "str",
@@ -43,8 +44,11 @@
         "ha_discovery_remove": "bool",
         "verbose": "bool",
         "use_hidapi": "bool",
-        "eci_hosts": ["str"],
+        "eci_hosts": [
+            "str"
+        ],
         "request_status": "bool",
-        "dpl_cache": "bool"
+        "dpl_cache": "bool",
+        "status_interval_hours": "int(0,24)"
     }
 }

@@ -85,6 +85,11 @@ func main() {
 			Name:  "host",
 			Usage: "Host names/IP addresses of ECI",
 		},
+		&cli.DurationFlag{
+			Name:    "status-interval",
+			Usage:   "Also ask every actuator for its state this often, e.g. 3h (0 = only at startup)",
+			EnvVars: []string{"STATUS_INTERVAL"},
+		},
 		&cli.StringFlag{
 			Name:    "dpl-cache",
 			Usage:   "Directory to cache the eprom datapoint list in (speeds up restarts)",
@@ -286,11 +291,35 @@ func startup(ctx context.Context, relay *MqttRelay, cliContext *cli.Context) err
 	if err := relay.HADiscoveryAdd(); err != nil {
 		return err
 	}
+	relay.MarkOnline()
 
 	if cliContext.Bool("request-status") {
 		// Older actuators only report on change; without this their
 		// state stays unknown until someone touches them.
 		relay.RequestAllStatus(ctx, statusRequestInterval)
+
+		// The replies told us each NG device's model, which decides
+		// whether it gets a power sensor.
+		if err := relay.HADiscoveryAdd(); err != nil {
+			return err
+		}
+	}
+
+	if every := cliContext.Duration("status-interval"); every > 0 {
+		// Old actuators don't route their status, so a missed message
+		// leaves Home Assistant out of sync until the next change.
+		go func() {
+			t := time.NewTicker(every)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					relay.RequestAllStatus(ctx, statusRequestInterval)
+				}
+			}
+		}()
 	}
 
 	return nil

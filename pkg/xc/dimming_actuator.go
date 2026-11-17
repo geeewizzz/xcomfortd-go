@@ -85,10 +85,7 @@ func (d *Device) extendedStatusDimmer(h Handler, data []byte) {
 
 	h.InternalTemperature(d, int(internalTemperature))
 
-	if d.subtype == CDAU_0104_E ||
-		d.subtype == CDAE_0104_E ||
-		d.subtype == CDAE_0105_E ||
-		d.subtype == CDAP_01X5_1E {
+	if dimmerHasMetering(d.subtype) {
 		power := float32(binary.LittleEndian.Uint16(data[4:6])) / 10
 		h.Power(d, power)
 
@@ -106,4 +103,13 @@ func (d *Device) extendedStatusDimmer(h Handler, data []byte) {
 			break
 		}
 	}
+}
+
+// dimmerHasMetering reports whether an NG dimmer model measures power.
+func dimmerHasMetering(subtype byte) bool {
+	switch subtype {
+	case CDAU_0104_E, CDAE_0104_E, CDAE_0105_E, CDAP_01X5_1E:
+		return true
+	}
+	return false
 }

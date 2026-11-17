@@ -1,6 +1,6 @@
 #!/usr/bin/with-contenv bashio
-# Same options as the official xComfort add-on, plus request_status and
-# dpl_cache.
+# Same options as the official xComfort add-on, plus request_status,
+# status_interval_hours and dpl_cache.
 
 set -e
 
@@ -22,6 +22,7 @@ HIDAPI="$(bashio::config 'use_hidapi')"
 ECI_HOSTS="$(bashio::config 'eci_hosts')"
 REQUEST_STATUS="$(bashio::config 'request_status')"
 DPL_CACHE="$(bashio::config 'dpl_cache')"
+STATUS_INTERVAL_HOURS="$(bashio::config 'status_interval_hours')"
 
 # Pass the broker URL through the environment so it never appears in the
 # process list or the log.
@@ -61,6 +62,10 @@ fi
 
 if [ "$REQUEST_STATUS" = "true" ]; then
     set -- "$@" --request-status
+fi
+
+if [ "${STATUS_INTERVAL_HOURS:-0}" -gt 0 ] 2>/dev/null; then
+    set -- "$@" --status-interval "${STATUS_INTERVAL_HOURS}h"
 fi
 
 if [ "$DPL_CACHE" = "true" ]; then

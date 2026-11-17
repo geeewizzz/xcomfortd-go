@@ -231,3 +231,74 @@ func TestReplayStatusSweepRetry(t *testing.T) {
 		t.Errorf("callbacks = %q, want %q", got, want)
 	}
 }
+
+// A command nobody acknowledged is resent after a pause, not at once.
+func TestReplayNoAckBackoff(t *testing.T) {
+	old := noAckBackoff
+	noAckBackoff = func(int) time.Duration { return 100 * time.Millisecond }
+	t.Cleanup(func() { noAckBackoff = old })
+
+	var sent atomic.Int32
+	s := &stickResponder{onTX: func(frame []byte) [][]byte {
+		if sent.Add(1) == 1 {
+			// MCI_STT_ERROR / MCI_STS_NO_ACK for this sequence number.
+			return [][]byte{{0xc3, MCI_STT_ERROR, MCI_STS_NO_ACK, frame[len(frame)-1], 0, 0, 0}}
+		}
+		return [][]byte{okMRF(frame)}
+	}}
+	var dp *Datapoint
+	_, stick, ctx := running(t, &recordingHandler{}, s.respond, func(i *Interface) {
+		dp = addDatapoint(i, 40, 40, DT_CDAx_01, 0)
+	})
+
+	start := time.Now()
+	if _, err := dp.Dim(ctx, 100); err != nil {
+		t.Fatalf("Dim() = %v", err)
+	}
+	if d := time.Since(start); d < 100*time.Millisecond {
+		t.Errorf("resent after %s, want a pause of at least 100ms", d)
+	}
+	if n := len(stick.frames()); n != 2 {
+		t.Errorf("sent %d frames, want 2", n)
+	}
+}
+
+func TestNoAckBackoffDefault(t *testing.T) {
+	for retry, min := range []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond} {
+		for range 20 {
+			d := noAckBackoff(retry)
+			if d < min || d >= min+250*time.Millisecond {
+				t.Fatalf("noAckBackoff(%d) = %s, want [%s, %s)", retry, d, min, min+250*time.Millisecond)
+			}
+		}
+	}
+}
+
+// An actuator that only answers the third request is still reached.
+func TestReplayStatusSweepSecondRetry(t *testing.T) {
+	old := statusReplyGrace
+	statusReplyGrace = 50 * time.Millisecond
+	t.Cleanup(func() { statusReplyGrace = old })
+
+	var asked atomic.Int32
+	s := &stickResponder{}
+	s.onTX = func(frame []byte) [][]byte {
+		replies := [][]byte{okMRF(frame)}
+		if frame[2] == MCI_TE_REQUEST && asked.Add(1) == 3 {
+			replies = append(replies, []byte{0xc1, 14, 0x70, 0, 1, 0, 0, 0, 0, 0x39, 0x10, 0})
+		}
+		return replies
+	}
+	h := &recordingHandler{}
+	i, _, ctx := running(t, h, s.respond, func(i *Interface) {
+		addDatapoint(i, 14, 14, DT_CSAx_01, 0)
+	})
+	i.RequestAllStatus(ctx, time.Millisecond)
+
+	if n := asked.Load(); n != 3 {
+		t.Errorf("asked %d times, want 3", n)
+	}
+	if got := h.lines(); len(got) != 1 || got[0] != "StatusBool 14 true" {
+		t.Errorf("callbacks = %q", got)
+	}
+}

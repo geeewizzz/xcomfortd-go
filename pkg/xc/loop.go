@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"log"
+	"math/rand/v2"
 	"time"
 
 	"github.com/pkg/errors"
@@ -15,6 +16,14 @@ const (
 	commandRetries     = 2
 	lostCommandTimeout = 10
 )
+
+// noAckBackoff is the pause before resending a command nobody
+// acknowledged: 0.5 s, then 1.5 s, plus up to 0.25 s of jitter so
+// commands that failed together don't collide again.
+var noAckBackoff = func(retry int) time.Duration {
+	base := []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}[min(retry, 1)]
+	return base + time.Duration(rand.Int64N(int64(250*time.Millisecond)))
+}
 
 // Run starts the event loop, dispatching TX and CONFIG commands,
 // and returning the results to the requesters.
@@ -246,6 +255,16 @@ func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, 
 				if retryableError(err) && retry < commandRetries {
 					log.Printf("TX command failed, retrying (%d/%d): %v",
 						retry+1, commandRetries, err)
+					if errors.Is(err, ErrNoAck) {
+						// Often a collision with other traffic (several
+						// automations firing at once); back off before
+						// trying again instead of resending at once.
+						select {
+						case <-ctx.Done():
+							return nil, errors.WithStack(ctx.Err())
+						case <-time.After(noAckBackoff(retry)):
+						}
+					}
 					continue
 				}
 				return nil, errors.WithStack(err)

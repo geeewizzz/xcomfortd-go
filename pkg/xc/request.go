@@ -12,6 +12,9 @@ import (
 // deciding which actuators stayed silent.
 var statusReplyGrace = 3 * time.Second
 
+// statusRetries is how many more times silent actuators are asked.
+const statusRetries = 2
+
 // RequestStatus asks a mains-powered actuator to report its current
 // state. The answer arrives as a regular status (or extended status)
 // message and is published through the Handler like any other update.
@@ -34,8 +37,8 @@ func (d *Datapoint) IsStatusChannel() bool {
 
 // RequestAllStatus requests the state of every actuator output, one at a
 // time and spaced by interval, so the RF time account isn't drained.
-// Actuators that haven't answered once all requests are out get one more
-// request. Failures are logged and skipped. It returns when done or when
+// Actuators that haven't answered once all requests are out are asked
+// again, up to statusRetries times. Failures are logged and skipped. It returns when done or when
 // ctx is cancelled.
 func (i *Interface) RequestAllStatus(ctx context.Context, interval time.Duration) {
 	var dps []*Datapoint
@@ -51,15 +54,16 @@ func (i *Interface) RequestAllStatus(ctx context.Context, interval time.Duration
 
 	silent := i.requestStatusPass(ctx, dps, interval)
 	retried := len(silent)
-	if retried > 0 && ctx.Err() == nil {
-		log.Printf("No status reply from %d actuators, asking once more", retried)
+	for pass := 1; pass <= statusRetries && len(silent) > 0 && ctx.Err() == nil; pass++ {
+		log.Printf("No status reply from %d actuators, asking again (%d/%d)",
+			len(silent), pass, statusRetries)
 		silent = i.requestStatusPass(ctx, silent, interval)
 	}
 	if ctx.Err() != nil {
 		return
 	}
 
-	log.Printf("Requested status from %d actuators in %s: %d answered, %d after a retry, %d silent",
+	log.Printf("Requested status from %d actuators in %s: %d answered, %d after retrying, %d silent",
 		len(dps), time.Since(start).Round(time.Second),
 		len(dps)-retried, retried-len(silent), len(silent))
 

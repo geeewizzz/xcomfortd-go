@@ -128,6 +128,7 @@ func createDpDiscoveryMessages(discoveryPrefix, clientId string,
 			"model":        dp.Device().Type().String(),
 			"via_device":   "CI Stick",
 		},
+		"availability_topic": availabilityTopic(clientId),
 	}
 
 	if dp.Name() != "" {
@@ -450,6 +451,7 @@ func createDeviceDiscoveryMessages(discoveryPrefix, clientId string,
 			"model":        device.Type().String(),
 			"via_device":   "CI Stick",
 		},
+		"availability_topic": availabilityTopic(clientId),
 	}
 
 	config["state_class"] = "measurement"
@@ -485,6 +487,13 @@ func createDeviceDiscoveryMessages(discoveryPrefix, clientId string,
 			discoveryPrefix, deviceID), string(addMsg), "")
 	}
 
+	powerTopic := fmt.Sprintf("%s/sensor/%s_power/config", discoveryPrefix, deviceID)
+	if !device.ReportsPower() && device.MayReportPower() && device.ModelKnown() {
+		// A model without metering: remove any power sensor announced
+		// by earlier versions, which would never get a value.
+		fn(powerTopic, "", "")
+	}
+
 	if device.ReportsPower() {
 		config["state_topic"] = fmt.Sprintf("%s/%d/power", clientId, device.SerialNumber())
 		config["device_class"] = "power"
@@ -496,8 +505,7 @@ func createDeviceDiscoveryMessages(discoveryPrefix, clientId string,
 			return errors.WithStack(err)
 		}
 
-		fn(fmt.Sprintf("%s/sensor/%s_power/config",
-			discoveryPrefix, deviceID), string(addMsg), "")
+		fn(powerTopic, string(addMsg), "")
 	}
 
 	config["state_topic"] = fmt.Sprintf("%s/%d/rssi", clientId, device.SerialNumber())

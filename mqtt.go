@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/karloygard/xcomfortd-go/pkg/xc"
@@ -24,6 +26,23 @@ type MqttRelay struct {
 	haDiscoveryPrefix     *string
 	haDiscoveryAutoremove bool
 	clientId              string
+
+	// ready is set once the datapoint list is loaded and discovery sent;
+	// only then is the bridge announced as online.
+	ready atomic.Bool
+	// Devices whose power sensor has been announced to Home Assistant.
+	powerAnnounced sync.Map
+}
+
+// availabilityTopic carries "online"/"offline" for every entity of a CI.
+func availabilityTopic(clientId string) string {
+	return clientId + "/status"
+}
+
+// MarkOnline announces the bridge as available, once startup is done.
+func (r *MqttRelay) MarkOnline() {
+	r.ready.Store(true)
+	r.publish(availabilityTopic(r.clientId), true, "online")
 }
 
 func (r *MqttRelay) desiredTemperatureCallback(c mqtt.Client, msg mqtt.Message) {
@@ -279,16 +298,31 @@ func (r *MqttRelay) Wheel(datapoint *xc.Datapoint, value interface{}) {
 }
 
 func (r *MqttRelay) Battery(device *xc.Device, percentage int) {
+	if !device.IsBatteryOperated() {
+		// Mains-powered devices report state 16, which maps to 0 %.
+		return
+	}
 	topic := fmt.Sprintf("%s/%d/battery", r.clientId, device.SerialNumber())
 	r.publish(topic, true, fmt.Sprint(percentage))
 }
 
-func (r *MqttRelay) Rssi(device *xc.Device, dbm int) {
+func (r *MqttRelay) Rssi(device *xc.Device, rssi int) {
 	topic := fmt.Sprintf("%s/%d/rssi", r.clientId, device.SerialNumber())
-	r.publish(topic, true, fmt.Sprint(dbm))
+	// The CI reports signal as a positive number where lower is stronger
+	// (about -dBm); publish it as dBm.
+	r.publish(topic, true, fmt.Sprint(-rssi))
 }
 
 func (r *MqttRelay) Power(device *xc.Device, value interface{}) {
+	// The metering model is only known after the first extended status,
+	// so announce the power sensor the first time a value arrives.
+	if r.haDiscoveryPrefix != nil {
+		if _, done := r.powerAnnounced.LoadOrStore(device.SerialNumber(), true); !done {
+			if err := createDeviceDiscoveryMessages(*r.haDiscoveryPrefix, r.clientId, device, r.addDevice); err != nil {
+				log.Println(err)
+			}
+		}
+	}
 	topic := fmt.Sprintf("%s/%d/power", r.clientId, device.SerialNumber())
 	r.publish(topic, true, fmt.Sprint(value))
 }
@@ -324,14 +358,17 @@ func (r *MqttRelay) Connect(ctx context.Context, clientId string, uri *url.URL, 
 
 	mqtt.ERROR = log.New(os.Stdout, "[ERROR] ", 0)
 	mqtt.CRITICAL = log.New(os.Stdout, "[CRIT] ", 0)
-	mqtt.WARN = log.New(os.Stdout, "[WARN]  ", 0)
+	// mqtt.WARN is left off: it only logs harmless message-store noise.
 
 	opts.AddBroker(broker).
 		SetClientID(r.clientId).
 		SetConnectRetry(true).
 		SetOnConnectHandler(r.connected).
 		SetConnectionLostHandler(r.connectionLost).
-		SetKeepAlive(30 * time.Second).
+		SetKeepAlive(30*time.Second).
+		// If the daemon dies or loses the broker, Home Assistant marks
+		// all its entities unavailable.
+		SetWill(availabilityTopic(r.clientId), "offline", 1, true).
 		SetUsername(uri.User.Username())
 	if password, set := uri.User.Password(); set {
 		opts.SetPassword(password)
@@ -352,6 +389,8 @@ func (r *MqttRelay) Connect(ctx context.Context, clientId string, uri *url.URL, 
 }
 
 func (r *MqttRelay) Close() {
+	t := r.client.Publish(availabilityTopic(r.clientId), 1, true, "offline")
+	t.WaitTimeout(time.Second)
 	r.client.Disconnect(1000)
 }
 
@@ -375,6 +414,11 @@ func (r *MqttRelay) connected(c mqtt.Client) {
 	if r.haDiscoveryPrefix != nil {
 		r.client.Subscribe(*r.haDiscoveryPrefix+"/status", 0,
 			func(c mqtt.Client, m mqtt.Message) { go r.hassStatusCallback(m) })
+	}
+
+	if r.ready.Load() {
+		// Reconnected after startup: the will has marked us offline.
+		r.publish(availabilityTopic(r.clientId), true, "online")
 	}
 
 	log.Println("Connected to broker")

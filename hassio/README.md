@@ -6,6 +6,9 @@ xComfort add-on, plus:
 
 - `request_status` (default on): ask every actuator for its state at
   startup (`--request-status`).
+- `status_interval_hours` (default 3): repeat that status request every
+  N hours, so old actuators that missed a message get back in sync
+  (`--status-interval`, 0 turns it off).
 - `dpl_cache` (default on): cache the eprom datapoint list in the
   add-on's `/data`, so restarts take seconds (`--dpl-cache`).
 

@@ -100,9 +100,7 @@ func (d *Device) extendedStatusSwitch(h Handler, data []byte) {
 
 	h.InternalTemperature(d, int(internalTemperature))
 
-	if d.subtype == CSAU_0101_16IE ||
-		d.subtype == CSAU_0101_10IE ||
-		d.subtype == CSAP_01XX_12E {
+	if switchHasMetering(d.subtype) {
 		power := float32(binary.LittleEndian.Uint16(data[2:4])) / 10
 		h.Power(d, power)
 
@@ -126,4 +124,13 @@ func (d *Device) extendedStatusSwitch(h Handler, data []byte) {
 			}
 		}
 	}
+}
+
+// switchHasMetering reports whether an NG switch model measures power.
+func switchHasMetering(subtype byte) bool {
+	switch subtype {
+	case CSAU_0101_10IE, CSAU_0101_16IE, CSAP_01XX_12E:
+		return true
+	}
+	return false
 }

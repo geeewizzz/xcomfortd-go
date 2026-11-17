@@ -11,6 +11,7 @@ import (
 type Device struct {
 	deviceType   DeviceType
 	subtype      byte
+	subtypeKnown bool
 	serialNumber int
 	name         string
 	rssi         SignalStrength
@@ -64,17 +65,30 @@ func (d *Device) IsBatteryOperated() bool {
 		d.deviceType == DT_CDWA_013x
 }
 
+// ReportsPower reports whether the device is known to measure power.
+// For NG switches and dimmers that depends on the model (subtype), which
+// is only known after the first extended status message.
 func (d *Device) ReportsPower() bool {
 	switch {
-	case d.deviceType == DT_CDAx_01NG:
-		return true
-	case d.deviceType == DT_CSAU_0101:
-		return true
 	case d.IsHeatingActuator():
 		return true
+	case d.deviceType == DT_CDAx_01NG:
+		return d.subtypeKnown && dimmerHasMetering(d.subtype)
+	case d.deviceType == DT_CSAU_0101:
+		return d.subtypeKnown && switchHasMetering(d.subtype)
 	}
-
 	return false
+}
+
+// MayReportPower reports whether the device type has models that measure
+// power, so whether ReportsPower can still change once the model is known.
+func (d *Device) MayReportPower() bool {
+	return d.deviceType == DT_CDAx_01NG || d.deviceType == DT_CSAU_0101
+}
+
+// ModelKnown reports whether an extended status has told us the model.
+func (d *Device) ModelKnown() bool {
+	return d.subtypeKnown
 }
 
 func (d *Device) Type() DeviceType {
@@ -151,6 +165,7 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 
 	atomic.StoreInt64(&d.lastHeard, time.Now().UnixNano())
 	d.subtype = data[1]
+	d.subtypeKnown = true
 	switch {
 	case d.IsDimmingActuator():
 		d.extendedStatusDimmer(h, data[2:])
