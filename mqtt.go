@@ -254,6 +254,11 @@ func (r *MqttRelay) Event(datapoint *xc.Datapoint, event xc.Event) {
 
 func (r *MqttRelay) ValueEvent(datapoint *xc.Datapoint, event xc.Event, value interface{}) {
 	topic := fmt.Sprintf("%s/%d/event/%s", r.clientId, datapoint.Number(), event)
+	if value == nil {
+		// No valid reading; Home Assistant MQTT sensors show "None" as unknown.
+		r.publish(topic, true, "None")
+		return
+	}
 	r.publish(topic, true, fmt.Sprint(value))
 }
 

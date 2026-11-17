@@ -20,6 +20,9 @@ type Datapoint struct {
 	// Used only by HRV
 	asyncDesiredTemperature float32
 	asyncCurrentTemperature float32
+
+	// Set once a sensor error has been logged, to avoid repeating it.
+	sensorErrorLogged bool
 }
 
 func (dp *Datapoint) Number() int {
@@ -135,7 +138,20 @@ func (dp *Datapoint) event(ctx context.Context,
 	case RX_DATA_TYPE_UINT16_1POINT:
 		value = float32(binary.BigEndian.Uint16(data[2:4])) / 10
 	case RX_DATA_TYPE_INT16_1POINT:
-		value = float32(int16(binary.BigEndian.Uint16(data[2:4]))) / 10
+		raw := binary.BigEndian.Uint16(data[2:4])
+		if raw == sensorErrorValue && dp.isFloorSensor() {
+			// A Room Controller reports FFFF (-0.1 °C) when its PT1000
+			// floor sensor is missing or broken. Publish no value.
+			if !dp.sensorErrorLogged {
+				log.Printf("Datapoint %d (%s) reports a sensor error (no or faulty PT1000 sensor)",
+					dp.number, dp.fullname())
+				dp.sensorErrorLogged = true
+			}
+			h.ValueEvent(dp, event, nil)
+			return "sensor error", nil
+		}
+		dp.sensorErrorLogged = false
+		value = float32(int16(raw)) / 10
 	case RX_DATA_TYPE_UINT16_2POINT:
 		value = float32(binary.BigEndian.Uint16(data[2:4])) / 100
 	case RX_DATA_TYPE_UINT16_3POINT:
@@ -209,4 +225,14 @@ func (dp *Datapoint) event(ctx context.Context,
 	h.ValueEvent(dp, event, value)
 
 	return fmt.Sprintf("event '%s' with value %v", event, value), nil
+}
+
+// sensorErrorValue is what a Room Controller sends for a missing or
+// broken PT1000 floor sensor.
+const sensorErrorValue = 0xffff
+
+// isFloorSensor reports whether the datapoint is a Room Controller
+// Touch's PT1000 floor-sensor channel.
+func (dp *Datapoint) isFloorSensor() bool {
+	return dp.device.deviceType == DT_CRCA_00xx && dp.channel == 6
 }

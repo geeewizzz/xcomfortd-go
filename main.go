@@ -210,7 +210,13 @@ func run(ctx context.Context, conn io.ReadWriteCloser,
 	startupErr := make(chan error, 1)
 	go func() {
 		err := startup(ciCtx, relay, cliContext)
-		if err != nil {
+		switch {
+		case err != nil && ciCtx.Err() != nil:
+			// Stopped (e.g. the add-on was restarted) while still
+			// starting up; the error is just the interrupted command.
+			log.Printf("CI %d: stopped during startup", id)
+			err = nil
+		case err != nil:
 			// End only this CI; other CIs keep running.
 			log.Printf("CI %d: startup failed: %+v", id, err)
 			cancelCI()

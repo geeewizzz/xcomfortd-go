@@ -173,3 +173,14 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 func (d *Device) heardSince(t time.Time) bool {
 	return atomic.LoadInt64(&d.lastHeard) >= t.UnixNano()
 }
+
+// shortStatus handles the short extended status form: signal strength,
+// battery state and RF sequence, without output status.
+func (d *Device) shortStatus(h Handler, data []byte) {
+	d.setRssi(h, SignalStrength(data[0]))
+	d.setBattery(h, BatteryState(data[1]&0x1f))
+	if d.iface != nil && d.iface.verbose {
+		log.Printf("Device %d sent short status (battery %s, signal %s)",
+			d.serialNumber, d.battery, d.rssi)
+	}
+}

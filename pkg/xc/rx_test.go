@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 )
 
 // RX frames captured from a CKOZ-00/14 stick (type byte first, no length
@@ -32,6 +33,10 @@ func TestRXGolden(t *testing.T) {
 			[]string{"ValueEvent 9 value 54.9"}},
 		{"temperature input", "c11562030000ff00004e2504",
 			[]string{"ValueEvent 21 value 25.5"}},
+		{"floor sensor", "c13e62030000ca00003a240d",
+			[]string{"ValueEvent 62 value 20.2"}},
+		{"floor sensor error", "c133620300ffff00003d2402",
+			[]string{"ValueEvent 51 value <nil>"}},
 		// Frames that used to crash the daemon must now be ignored.
 		{"short CSAU ESM", "c11e733900ea0300004a100f", nil},
 		{"truncated RX", "c10162", nil},
@@ -52,6 +57,8 @@ func TestRXGolden(t *testing.T) {
 			addDatapoint(i, 1, 2000, DT_CRCA_00xx, 0)
 			addDatapoint(i, 9, 2000, DT_CRCA_00xx, 1)
 			addDatapoint(i, 21, 3000, DT_CTEU_02, 0)
+			addDatapoint(i, 62, 2001, DT_CRCA_00xx, 6)
+			addDatapoint(i, 51, 2002, DT_CRCA_00xx, 6)
 
 			frame := mustHex(t, c.frame)
 			_ = i.safeRx(context.Background(), frame[1:]) // errors are fine; panics are not
@@ -60,5 +67,28 @@ func TestRXGolden(t *testing.T) {
 				t.Errorf("callbacks:\n got  %q\n want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// Some NG actuators answer with a short status: serial, signal, battery
+// and sequence only. It must count as a sign of life, not an error.
+func TestRXShortStatus(t *testing.T) {
+	h := &recordingHandler{}
+	i := &Interface{}
+	i.Init(h, false)
+	dp := addDatapoint(i, 41, 1001, DT_CSAU_0101, 0)
+
+	before := time.Now()
+	frame := mustHex(t, "c1297339"+"00e9030000"+"41100a")
+	if err := i.safeRx(context.Background(), frame[1:]); err != nil {
+		t.Fatalf("safeRx() = %v, want nil", err)
+	}
+	if !dp.device.heardSince(before) {
+		t.Error("device not marked as heard")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !reflect.DeepEqual(h.calls, []string{"Rssi 1001 65", "Battery 1001 0"}) {
+		t.Errorf("calls = %q", h.calls)
 	}
 }

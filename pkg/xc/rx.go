@@ -38,6 +38,12 @@ func (i *Interface) extendedStatus(data []byte) error {
 	case RX_DATA_TYPE_SERIAL_NUMBER:
 		serial := int(binary.LittleEndian.Uint32(data[2:6]))
 		if device, found := i.devices[serial]; found {
+			if len(data[6:]) == 3 {
+				// Short form some NG actuators send (e.g. answering a
+				// status request): only signal, battery and sequence.
+				device.shortStatus(i.handler, data[6:])
+				return nil
+			}
 			return device.extendedStatus(i.handler, data[6:])
 		} else {
 			log.Printf("Received extended status message from unknown device %d", serial)
