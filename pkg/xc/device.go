@@ -124,6 +124,24 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 		return errMsgNotHandled
 	}
 
+	// Minimum payload (after device type and subtype) each decoder reads.
+	// Some actuators send shorter extended status frames, which used to
+	// index out of range and crash the daemon.
+	need := 0
+	switch {
+	case d.IsDimmingActuator():
+		need = 9
+	case d.IsSwitchingActuator(), d.IsHeatingActuator():
+		need = 7
+	case d.IsShutter():
+		need = 2
+	}
+	if len(data)-2 < need {
+		log.Printf("Short extended status message from device %d (%d of %d payload bytes); ignoring",
+			d.serialNumber, len(data)-2, need)
+		return errMsgNotHandled
+	}
+
 	d.subtype = data[1]
 	switch {
 	case d.IsDimmingActuator():
