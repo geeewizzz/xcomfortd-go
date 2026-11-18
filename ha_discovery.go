@@ -13,7 +13,7 @@ import (
 )
 
 func (r *MqttRelay) addDevice(topic, addMsg, removeMsg string) {
-	r.client.Publish(topic, 1, false, addMsg)
+	r.publish(topic, false, addMsg)
 }
 
 func (r *MqttRelay) removeDevice(topic, addMsg, removeMsg string) {

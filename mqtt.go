@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/karloygard/xcomfortd-go/pkg/xc"
@@ -23,6 +24,36 @@ type MqttRelay struct {
 	haDiscoveryPrefix     *string
 	haDiscoveryAutoremove bool
 	clientId              string
+
+	// State updates are queued here and sent by their own goroutine, so a
+	// slow or stalled broker never blocks the CI event loop.
+	out     chan outMessage
+	dropped atomic.Int64
+}
+
+type outMessage struct {
+	topic    string
+	retained bool
+	payload  string
+}
+
+// publishQueueSize bounds how many state updates wait for the broker.
+const publishQueueSize = 2048
+
+// startPublisher creates the publish queue and its sender goroutine.
+func (r *MqttRelay) startPublisher() {
+	r.out = make(chan outMessage, publishQueueSize)
+	go func() {
+		for m := range r.out {
+			t := r.client.Publish(m.topic, 1, m.retained, m.payload)
+			go func() {
+				<-t.Done()
+				if t.Error() != nil {
+					log.Println(t.Error())
+				}
+			}()
+		}
+	}()
 }
 
 func (r *MqttRelay) desiredTemperatureCallback(c mqtt.Client, msg mqtt.Message) {
@@ -320,12 +351,15 @@ func (r *MqttRelay) Connect(ctx context.Context, clientId string, uri *url.URL, 
 		SetOnConnectHandler(r.connected).
 		SetConnectionLostHandler(r.connectionLost).
 		SetKeepAlive(30 * time.Second).
+		// Notice a stalled broker sooner than the 30 s default.
+		SetWriteTimeout(10 * time.Second).
 		SetUsername(uri.User.Username())
 	if password, set := uri.User.Password(); set {
 		opts.SetPassword(password)
 	}
 
 	r.client = mqtt.NewClient(opts)
+	r.startPublisher()
 	t := r.client.Connect()
 	go func() {
 		<-t.Done()
@@ -372,14 +406,19 @@ func (r *MqttRelay) connectionLost(c mqtt.Client, err error) {
 	log.Printf("Lost connection with broker: %s", err)
 }
 
+// publish queues a message for the broker and returns at once. It is
+// called from Handler callbacks on the CI event loop and must never wait
+// for the network: paho's Publish blocks for up to its write timeout
+// (30 s by default) while the broker connection is stalled.
 func (r *MqttRelay) publish(topic string, retained bool, msg string) {
-	t := r.client.Publish(topic, 1, retained, msg)
-	go func() {
-		<-t.Done()
-		if t.Error() != nil {
-			log.Println(t.Error())
+	select {
+	case r.out <- outMessage{topic, retained, msg}:
+	default:
+		// Broker gone for a long time; newer updates will follow.
+		if n := r.dropped.Add(1); n == 1 || n%1000 == 0 {
+			log.Printf("MQTT publish queue full, dropped %d updates", n)
 		}
-	}()
+	}
 }
 
 func (r *MqttRelay) subscribe(topic string, callback mqtt.MessageHandler) {
