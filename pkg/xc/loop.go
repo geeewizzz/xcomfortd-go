@@ -1,6 +1,7 @@
 package xc
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"io"
@@ -31,8 +32,12 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 				log.Printf("read failed: %+v", errors.WithStack(err))
 				return
 			} else if n > 0 {
-				if buf[0] > 0 {
-					input <- buf[1:buf[0]]
+				if l := int(buf[0]); l > 1 && l <= n {
+					// Copy: buf is reused by the next Read while the
+					// event loop may still be processing this message.
+					msg := make([]byte, l-1)
+					copy(msg, buf[1:l])
+					input <- msg
 				} else {
 					log.Printf("Ignoring unexpected input [%s]", hex.EncodeToString(buf[:n]))
 				}
@@ -42,6 +47,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 
 	var txWaiters waithandler
 	var configWaiter, extendedWaiter chan []byte
+	var extendedRequest, configRequest []byte
 
 	defer func() {
 		txWaiters.Close()
@@ -75,6 +81,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 		case o := <-i.configCommandChan:
 			// Send CONFIG command
 			configWaiter = o.responseCh
+			configRequest = o.command
 			if i.verbose {
 				log.Printf("CONFIG: [%s]", hex.EncodeToString(o.command))
 			}
@@ -85,6 +92,7 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 		case o := <-i.extendedCommandChan:
 			// Send EXTENDED command
 			extendedWaiter = o.responseCh
+			extendedRequest = o.command
 			if i.verbose {
 				log.Printf("EXTENDED: [%s]", hex.EncodeToString(o.command))
 			}
@@ -140,7 +148,9 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 						}
 					case STATUS_OK_CONFIG:
 						// doesn't matter what we return here
-						if configWaiter != nil {
+						if !configReplyMatches(configRequest, in) {
+							log.Printf("Ignoring stale config reply [%s]", hex.EncodeToString(in))
+						} else if configWaiter != nil {
 							configWaiter <- in[2:]
 							configWaiter = nil
 						}
@@ -161,7 +171,9 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 					MGW_STT_SEND_OK_MRF,
 					MCI_STT_COUNTER_RX,
 					MCI_STT_COUNTER_TX:
-					if configWaiter != nil {
+					if !configReplyMatches(configRequest, in) {
+						log.Printf("Ignoring stale config reply [%s]", hex.EncodeToString(in))
+					} else if configWaiter != nil {
 						configWaiter <- in[2:]
 						configWaiter = nil
 					}
@@ -184,7 +196,11 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 					}()
 
 				case MCI_ET_REPLY, MCI_ET_SEND_DPL:
-					if extendedWaiter != nil {
+					if !extendedReplyMatches(extendedRequest, in) {
+						// A late or duplicated reply to an earlier request; handing it
+						// to the current waiter would splice wrong bytes into the DPL.
+						log.Printf("Ignoring stale extended reply [%s]", hex.EncodeToString(in))
+					} else if extendedWaiter != nil {
 						extendedWaiter <- in[1:]
 						extendedWaiter = nil
 					}
@@ -218,7 +234,7 @@ func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, 
 	defer i.txSemaphore.Release(1)
 
 	for retry := 0; ; retry++ {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.txCommandChan <- request{append([]byte{byte(MCI_PT_TX)}, command...), waitCh}
 		res := <-waitCh
 
@@ -246,7 +262,7 @@ func (i *Interface) sendConfigCommand(command []byte) ([]byte, error) {
 	defer i.configMutex.Unlock()
 
 	for {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.configCommandChan <- request{append([]byte{byte(MCI_PT_CONFIG)}, command...), waitCh}
 
 		select {
@@ -264,7 +280,7 @@ func (i *Interface) sendConfigCommand(command []byte) ([]byte, error) {
 
 func (i *Interface) sendExtendedCommand(command []byte) ([]byte, error) {
 	for {
-		waitCh := make(chan []byte)
+		waitCh := make(chan []byte, 1)
 		i.extendedCommandChan <- request{append([]byte{byte(MCI_PT_EXTENDED)}, command...), waitCh}
 
 		select {
@@ -282,4 +298,63 @@ func (i *Interface) sendExtendedCommand(command []byte) ([]byte, error) {
 			log.Println("Stick didn't respond after five seconds, retrying command")
 		}
 	}
+}
+
+// extendedReplyMatches reports whether an EXTENDED reply answers the
+// outstanding request. req and reply both start with MCI_PT_EXTENDED.
+// Replies to MCI_ET_RD echo the requested address in bytes 2-5.
+func extendedReplyMatches(req, reply []byte) bool {
+	if len(req) < 2 || len(reply) < 2 {
+		return false
+	}
+	switch req[1] {
+	case MCI_ET_REQU_DPL:
+		return reply[1] == MCI_ET_SEND_DPL
+	case MCI_ET_RD:
+		return reply[1] == MCI_ET_REPLY &&
+			len(req) >= 6 && len(reply) >= 6 &&
+			bytes.Equal(req[2:6], reply[2:6])
+	}
+	return false
+}
+
+// configReplyMatches reports whether a STATUS reply answers the
+// outstanding CONFIG request. req is [MCI_PT_CONFIG, type, mode] and
+// reply starts with [MCI_PT_STATUS, stt, ...]. Get requests are answered
+// with the matching data status (RELEASE also echoes the mode); set
+// requests with STATUS_OK_CONFIG.
+func configReplyMatches(req, reply []byte) bool {
+	if len(req) < 3 || len(reply) < 3 {
+		return false
+	}
+	confType, mode := req[1], req[2]
+	stt := reply[1]
+
+	if stt == MGW_STT_OK {
+		return reply[2] == STATUS_OK_CONFIG && !configHasDataReply(confType)
+	}
+
+	switch confType {
+	case CONF_SERIAL:
+		return stt == MGW_STT_SERIAL
+	case CONF_RELEASE:
+		return stt == MGW_STT_RELEASE && reply[2] == mode
+	case CONF_COUNTER_RX:
+		return stt == MCI_STT_COUNTER_RX
+	case CONF_COUNTER_TX:
+		return stt == MCI_STT_COUNTER_TX
+	case CONF_SEND_OK_MRF:
+		return stt == MGW_STT_SEND_OK_MRF
+	}
+	return false
+}
+
+// configHasDataReply reports whether a CONFIG type is answered with a
+// data status rather than STATUS_OK_CONFIG.
+func configHasDataReply(confType byte) bool {
+	switch confType {
+	case CONF_SERIAL, CONF_RELEASE, CONF_COUNTER_RX, CONF_COUNTER_TX:
+		return true
+	}
+	return false
 }
