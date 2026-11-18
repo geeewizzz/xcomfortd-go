@@ -9,8 +9,9 @@ import (
 )
 
 // statusReplyGrace is how long to wait after the last request before
-// deciding which actuators stayed silent.
-var statusReplyGrace = 3 * time.Second
+// deciding which actuators stayed silent. Routed replies from actuators
+// with a weak signal have been seen arriving 3-5 s after the request.
+var statusReplyGrace = 5 * time.Second
 
 // statusRetries is how many more times silent actuators are asked.
 const statusRetries = 2
@@ -37,9 +38,9 @@ func (d *Datapoint) IsStatusChannel() bool {
 
 // RequestAllStatus requests the state of every actuator output, one at a
 // time and spaced by interval, so the RF time account isn't drained.
-// Actuators that haven't answered once all requests are out are asked
-// again, up to statusRetries times. Failures are logged and skipped. It returns when done or when
-// ctx is cancelled.
+// Actuators that haven't been heard from since the sweep started are
+// asked again, up to statusRetries times. Failures are logged and skipped.
+// It returns when done or when ctx is cancelled.
 func (i *Interface) RequestAllStatus(ctx context.Context, interval time.Duration) {
 	var dps []*Datapoint
 	i.ForEachDatapoint(func(dp *Datapoint) error {
@@ -52,12 +53,12 @@ func (i *Interface) RequestAllStatus(ctx context.Context, interval time.Duration
 
 	start := time.Now()
 
-	silent := i.requestStatusPass(ctx, dps, interval)
+	silent := i.requestStatusPass(ctx, dps, interval, start)
 	retried := len(silent)
 	for pass := 1; pass <= statusRetries && len(silent) > 0 && ctx.Err() == nil; pass++ {
 		log.Printf("No status reply from %d actuators, asking again (%d/%d)",
 			len(silent), pass, statusRetries)
-		silent = i.requestStatusPass(ctx, silent, interval)
+		silent = i.requestStatusPass(ctx, silent, interval, start)
 	}
 	if ctx.Err() != nil {
 		return
@@ -78,11 +79,10 @@ func (i *Interface) RequestAllStatus(ctx context.Context, interval time.Duration
 }
 
 // requestStatusPass sends one request to each datapoint and returns those
-// whose device sent nothing between its request and statusReplyGrace after
-// the last request.
-func (i *Interface) requestStatusPass(ctx context.Context, dps []*Datapoint, interval time.Duration) []*Datapoint {
-	asked := make([]time.Time, len(dps))
-
+// whose device has sent nothing since the sweep started, statusReplyGrace
+// after the last request. Any message counts, so a slow reply to an
+// earlier pass is not mistaken for silence.
+func (i *Interface) requestStatusPass(ctx context.Context, dps []*Datapoint, interval time.Duration, since time.Time) []*Datapoint {
 	for n, dp := range dps {
 		if n > 0 {
 			select {
@@ -91,7 +91,6 @@ func (i *Interface) requestStatusPass(ctx context.Context, dps []*Datapoint, int
 			case <-time.After(interval):
 			}
 		}
-		asked[n] = time.Now()
 		if _, err := dp.RequestStatus(ctx); err != nil {
 			log.Printf("Status request for datapoint %d (%s) failed: %v",
 				dp.number, dp.fullname(), err)
@@ -105,8 +104,8 @@ func (i *Interface) requestStatusPass(ctx context.Context, dps []*Datapoint, int
 	}
 
 	var silent []*Datapoint
-	for n, dp := range dps {
-		if !dp.device.heardSince(asked[n]) {
+	for _, dp := range dps {
+		if !dp.device.heardSince(since) {
 			silent = append(silent, dp)
 		}
 	}

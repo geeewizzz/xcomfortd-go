@@ -302,3 +302,41 @@ func TestReplayStatusSweepSecondRetry(t *testing.T) {
 		t.Errorf("callbacks = %q", got)
 	}
 }
+
+// A reply that arrives after its pass's grace period (routed replies
+// from weak actuators take seconds) still counts: the actuator is not
+// reported silent and not asked a third time.
+func TestReplayStatusSweepLateReply(t *testing.T) {
+	old := statusReplyGrace
+	statusReplyGrace = 50 * time.Millisecond
+	t.Cleanup(func() { statusReplyGrace = old })
+
+	var stick *fakeStick
+	var asked14 atomic.Int32
+	s := &stickResponder{}
+	s.onTX = func(frame []byte) [][]byte {
+		if frame[2] == MCI_TE_REQUEST && frame[1] == 14 && asked14.Add(1) == 1 {
+			// Answer the first request only, after this pass's grace
+			// period but before the retry pass asks again.
+			time.AfterFunc(55*time.Millisecond, func() {
+				stick.inject([]byte{0xc1, 14, 0x70, 0, 1, 0, 0, 0, 0, 0x39, 0x10, 0})
+			})
+		}
+		return [][]byte{okMRF(frame)}
+	}
+	h := &recordingHandler{}
+	i, st, ctx := running(t, h, s.respond, func(i *Interface) {
+		addDatapoint(i, 10, 10, DT_CSAx_01, 0) // never answers, asked first
+		addDatapoint(i, 14, 14, DT_CSAx_01, 0)
+	})
+	stick = st
+
+	i.RequestAllStatus(ctx, 30*time.Millisecond)
+
+	if n := asked14.Load(); n != 2 {
+		t.Errorf("datapoint 14 asked %d times, want 2 (its late reply should count)", n)
+	}
+	if got := h.lines(); len(got) != 1 || got[0] != "StatusBool 14 true" {
+		t.Errorf("callbacks = %q", got)
+	}
+}

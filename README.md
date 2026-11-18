@@ -30,7 +30,7 @@ restart it is unknown until someone uses them.  Add `--request-status`
 (or set `REQUEST_STATUS=true`) to ask every switch, dimmer and shutter
 for its state at startup.  Requests are sent one at a time, 300 ms
 apart, to spare the CI's RF time account.  Actuators that haven't
-answered after 3 seconds are asked once more; any still silent are
+answered after 5 seconds are asked again (twice); any still silent are
 logged.  Regular status replies are not routed, so actuators out of the
 CI's direct range may not answer.
 
