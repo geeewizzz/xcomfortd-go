@@ -91,7 +91,8 @@ func (h *recordingHandler) lines() []string {
 	defer h.mu.Unlock()
 	var out []string
 	for _, c := range h.calls {
-		if !strings.HasPrefix(c, "Rssi") && !strings.HasPrefix(c, "Battery") {
+		if !strings.HasPrefix(c, "Rssi") && !strings.HasPrefix(c, "Battery") &&
+			!strings.HasPrefix(c, "Reachable") {
 			out = append(out, c)
 		}
 	}
@@ -122,6 +123,22 @@ func (h *recordingHandler) InternalTemperature(d *Device, c int) {
 }
 func (h *recordingHandler) Rssi(d *Device, r int) { h.add("Rssi %d %d", d.SerialNumber(), r) }
 func (h *recordingHandler) DPLChanged()           { h.add("DPLChanged") }
+func (h *recordingHandler) Reachable(d *Device, ok bool) {
+	h.add("Reachable %d %v", d.SerialNumber(), ok)
+}
+
+// reachability returns only the Reachable callbacks, in order.
+func (h *recordingHandler) reachability() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []string
+	for _, c := range h.calls {
+		if strings.HasPrefix(c, "Reachable") {
+			out = append(out, c)
+		}
+	}
+	return out
+}
 
 // running starts the event loop against a fake stick and stops it when
 // the test ends.

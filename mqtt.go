@@ -343,6 +343,20 @@ func (r *MqttRelay) Rssi(device *xc.Device, rssi int) {
 	r.publish(topic, true, fmt.Sprint(-rssi))
 }
 
+// reachableTopic carries ON/OFF: whether the actuator acknowledged its
+// last command or has been heard from since.
+func reachableTopic(clientId string, serial int) string {
+	return fmt.Sprintf("%s/%d/reachable", clientId, serial)
+}
+
+func (r *MqttRelay) Reachable(device *xc.Device, reachable bool) {
+	payload := "OFF"
+	if reachable {
+		payload = "ON"
+	}
+	r.publish(reachableTopic(r.clientId, device.SerialNumber()), true, payload)
+}
+
 func (r *MqttRelay) Power(device *xc.Device, value interface{}) {
 	// The metering model is only known after the first extended status,
 	// so announce the power sensor the first time a value arrives.

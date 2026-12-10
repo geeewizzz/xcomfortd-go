@@ -25,7 +25,7 @@ const (
 	appVersion = "0.74-dev"
 
 	// Gap between startup status requests, to spare the RF time account.
-	statusRequestInterval = 300 * time.Millisecond
+	statusRequestInterval = time.Second
 )
 
 func main() {

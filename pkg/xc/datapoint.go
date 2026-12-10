@@ -134,7 +134,9 @@ func (dp *Datapoint) event(ctx context.Context,
 		value = float32(int16(binary.BigEndian.Uint16(data[2:4]))) / 10
 		wheel := float32(int16(binary.BigEndian.Uint16(data[4:6]))) / 10
 		h.Wheel(dp, wheel)
-		log.Printf("wheel position: %.1f", wheel)
+		if dp.device.iface != nil && dp.device.iface.verbose {
+			log.Printf("wheel position: %.1f", wheel)
+		}
 	case RX_DATA_TYPE_UINT16_1POINT:
 		value = float32(binary.BigEndian.Uint16(data[2:4])) / 10
 	case RX_DATA_TYPE_INT16_1POINT:

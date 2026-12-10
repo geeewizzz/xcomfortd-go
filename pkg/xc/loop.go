@@ -13,8 +13,10 @@ import (
 )
 
 const (
-	commandRetries     = 2
-	lostCommandTimeout = 10
+	commandRetries = 2
+	// Seconds to wait for the stick to answer a TX command at all before
+	// treating it as lost. The stick has been seen taking 4 s when busy.
+	lostCommandTimeout = 6
 )
 
 // noAckBackoff is the pause before resending a command nobody
@@ -237,11 +239,79 @@ func (i *Interface) Run(ctx context.Context, conn io.ReadWriter) error {
 	}
 }
 
+// txCall is a TX command in progress; repeats of it wait on done.
+type txCall struct {
+	done chan struct{}
+	res  []byte
+	err  error
+}
+
+// sendLatest sends a command to the datapoint's actuator, dropping it
+// if a newer command for the datapoint is queued behind it. If the same
+// command is already queued or in progress (Home Assistant automations
+// often send a command twice a few seconds apart), the repeat waits for
+// that one's result instead of being sent again after it.
+func (d *Datapoint) sendLatest(ctx context.Context, command []byte) ([]byte, error) {
+	i := d.device.iface
+	key := string(command)
+
+	i.txMutex.Lock()
+	if call, busy := i.txInFlight[key]; busy {
+		i.txMutex.Unlock()
+		log.Printf("Same command for datapoint %d already in progress; using its result", d.number)
+		select {
+		case <-call.done:
+			return call.res, call.err
+		case <-ctx.Done():
+			return nil, errors.WithStack(ctx.Err())
+		}
+	}
+	if i.txInFlight == nil {
+		i.txInFlight = make(map[string]*txCall)
+	}
+	call := &txCall{done: make(chan struct{})}
+	i.txInFlight[key] = call
+	i.txMutex.Unlock()
+
+	call.res, call.err = func() ([]byte, error) {
+		last := d.queue.Lock()
+		defer d.queue.Unlock()
+		if !last {
+			// There are newer commands, discard
+			return nil, nil
+		}
+		return i.sendTxCommand(ctx, command)
+	}()
+
+	i.txMutex.Lock()
+	delete(i.txInFlight, key)
+	i.txMutex.Unlock()
+	close(call.done)
+
+	return call.res, call.err
+}
+
+// txDevice returns the device a TX command is addressed to, if known.
+func (i *Interface) txDevice(command []byte) *Device {
+	if len(command) == 0 {
+		return nil
+	}
+	if dp := i.datapoints[command[0]]; dp != nil {
+		return dp.device
+	}
+	return nil
+}
+
+// sendTxCommand sends a TX command and waits for the stick's answer,
+// retrying when nobody acknowledged it, unless the device is known to
+// be unreachable.
 func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, error) {
 	if err := i.txSemaphore.Acquire(ctx, 1); err != nil {
 		return nil, errors.WithStack(err)
 	}
 	defer i.txSemaphore.Release(1)
+
+	device := i.txDevice(command)
 
 	for retry := 0; ; retry++ {
 		waitCh := make(chan []byte, 1)
@@ -252,10 +322,20 @@ func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, 
 			switch res[0] {
 			case MCI_STT_ERROR:
 				err := errorMessage(res[1:])
+				noAck := errors.Is(err, ErrNoAck)
+				if noAck && device != nil && device.unreachable() {
+					// It missed its last command too and hasn't been
+					// heard from since: one attempt is enough.
+					if retry == 0 {
+						log.Printf("TX command failed: %v (device %d is unreachable, not retrying)",
+							err, device.serialNumber)
+					}
+					return nil, errors.WithStack(err)
+				}
 				if retryableError(err) && retry < commandRetries {
 					log.Printf("TX command failed, retrying (%d/%d): %v",
 						retry+1, commandRetries, err)
-					if errors.Is(err, ErrNoAck) {
+					if noAck {
 						// Often a collision with other traffic (several
 						// automations firing at once); back off before
 						// trying again instead of resending at once.
@@ -267,14 +347,32 @@ func (i *Interface) sendTxCommand(ctx context.Context, command []byte) ([]byte, 
 					}
 					continue
 				}
+				if noAck && device != nil {
+					device.noAck(i.handler)
+				}
 				return nil, errors.WithStack(err)
 			case MGW_STT_OK:
+				// res is MGW_STT_OK, STATUS_OK_MRF, sequence, ack type.
+				if device != nil && len(res) > 3 && acknowledged(res[3]) {
+					device.acked(i.handler)
+				}
 				return res[1:], nil
 			}
 		}
 
 		return nil, errors.WithStack(ErrTerminal)
 	}
+}
+
+// acknowledged reports whether an OK_MRF ack type means the actuator
+// itself confirmed the command (NOINFO only means it was sent).
+func acknowledged(ackType byte) bool {
+	switch ackType &^ STATUS_DATA_OKMRF_DPREMOVED {
+	case STATUS_DATA_OKMRF_ACK_DIRECT, STATUS_DATA_OKMRF_ACK_ROUTED,
+		STATUS_DATA_OKMRF_ACK, STATUS_DATA_OKMRF_ACK_BM:
+		return true
+	}
+	return false
 }
 
 func (i *Interface) sendConfigCommand(command []byte) ([]byte, error) {

@@ -69,3 +69,48 @@ func TestDiscoveryAvailabilityAndPower(t *testing.T) {
 		t.Error("power sensor touched before the model is known")
 	}
 }
+
+// Actuators get a diagnostic reachability sensor; sensors don't.
+func TestDiscoveryReachableSensor(t *testing.T) {
+	r := relayWithFile(t,
+		"14\tTerrasse\t14\t16\t0\t1\t0\t\t", // switching actuator
+		"21\tKnapp\t3000\t2\t0\t1\t0\t\t",   // push button
+	)
+
+	p := published{}
+	if err := r.ForEachDevice(func(d *xc.Device) error {
+		return createDeviceDiscoveryMessages("homeassistant", r.clientId, d, p.fn)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	msg, ok := p["homeassistant/binary_sensor/xcomfort_14_reachable/config"]
+	if !ok {
+		t.Fatalf("no reachable sensor for the actuator; got %v", keys(p))
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal([]byte(msg), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{
+		"state_topic":     "xcomfort/14/reachable",
+		"device_class":    "connectivity",
+		"entity_category": "diagnostic",
+		"unique_id":       "14_reachable",
+	} {
+		if cfg[k] != want {
+			t.Errorf("%s = %v, want %s", k, cfg[k], want)
+		}
+	}
+	if _, ok := p["homeassistant/binary_sensor/xcomfort_3000_reachable/config"]; ok {
+		t.Error("reachable sensor announced for a push button")
+	}
+}
+
+func keys(p published) []string {
+	var out []string
+	for k := range p {
+		out = append(out, k)
+	}
+	return out
+}
