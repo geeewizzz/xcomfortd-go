@@ -8,19 +8,19 @@ import (
 
 type noopHandler struct{}
 
-func (noopHandler) StatusValue(*Datapoint, int)                {}
-func (noopHandler) StatusBool(*Datapoint, bool)                 {}
-func (noopHandler) StatusShutter(*Datapoint, ShutterStatus)     {}
-func (noopHandler) Event(*Datapoint, Event)                     {}
-func (noopHandler) Wheel(*Datapoint, interface{})               {}
-func (noopHandler) Valve(*Datapoint, int)                       {}
-func (noopHandler) ValueEvent(*Datapoint, Event, interface{})   {}
-func (noopHandler) Value(*Datapoint, interface{})               {}
-func (noopHandler) Battery(*Device, int)                        {}
-func (noopHandler) Power(*Device, interface{})                  {}
-func (noopHandler) InternalTemperature(*Device, int)            {}
-func (noopHandler) Rssi(*Device, int)                           {}
-func (noopHandler) DPLChanged()                                 {}
+func (noopHandler) StatusValue(*Datapoint, int)               {}
+func (noopHandler) StatusBool(*Datapoint, bool)               {}
+func (noopHandler) StatusShutter(*Datapoint, ShutterStatus)   {}
+func (noopHandler) Event(*Datapoint, Event)                   {}
+func (noopHandler) Wheel(*Datapoint, interface{})             {}
+func (noopHandler) Valve(*Datapoint, int)                     {}
+func (noopHandler) ValueEvent(*Datapoint, Event, interface{}) {}
+func (noopHandler) Value(*Datapoint, interface{})             {}
+func (noopHandler) Battery(*Device, int)                      {}
+func (noopHandler) Power(*Device, interface{})                {}
+func (noopHandler) InternalTemperature(*Device, int)          {}
+func (noopHandler) Rssi(*Device, int)                         {}
+func (noopHandler) DPLChanged()                               {}
 
 func newTestInterface() *Interface {
 	i := &Interface{}
