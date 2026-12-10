@@ -21,6 +21,7 @@ func (noopHandler) Power(*Device, interface{})                {}
 func (noopHandler) InternalTemperature(*Device, int)          {}
 func (noopHandler) Rssi(*Device, int)                         {}
 func (noopHandler) DPLChanged()                               {}
+func (noopHandler) Reachable(*Device, bool)                   {}
 
 func newTestInterface() *Interface {
 	i := &Interface{}

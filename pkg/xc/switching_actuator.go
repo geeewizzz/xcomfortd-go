@@ -73,18 +73,10 @@ func extendedOutputStatusName(status byte) string {
 }
 
 func (d *Datapoint) Switch(ctx context.Context, on bool) ([]byte, error) {
-	last := d.queue.Lock()
-	defer d.queue.Unlock()
-
-	if !last {
-		// There are newer commands, discard
-		return nil, nil
-	}
-
 	if on {
-		return d.device.iface.sendTxCommand(ctx, []byte{d.number, MCI_TE_SWITCH, MCI_TED_ON})
+		return d.sendLatest(ctx, []byte{d.number, MCI_TE_SWITCH, MCI_TED_ON})
 	} else {
-		return d.device.iface.sendTxCommand(ctx, []byte{d.number, MCI_TE_SWITCH, MCI_TED_OFF})
+		return d.sendLatest(ctx, []byte{d.number, MCI_TE_SWITCH, MCI_TED_OFF})
 	}
 }
 

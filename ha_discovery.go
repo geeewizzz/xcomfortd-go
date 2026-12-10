@@ -523,5 +523,28 @@ func createDeviceDiscoveryMessages(discoveryPrefix, clientId string,
 	fn(fmt.Sprintf("%s/sensor/%s_rssi/config",
 		discoveryPrefix, deviceID), string(addMsg), "")
 
+	if device.HasStatusChannel() {
+		// A diagnostic sensor rather than per-entity availability: the
+		// switch keeps its last confirmed state, so automations that
+		// retry while it still shows "on" keep working.
+		reachable := map[string]interface{}{
+			"device":             config["device"],
+			"availability_topic": availabilityTopic(clientId),
+			"name":               "Reachable",
+			"state_topic":        reachableTopic(clientId, device.SerialNumber()),
+			"device_class":       "connectivity",
+			"entity_category":    "diagnostic",
+			"payload_on":         "ON",
+			"payload_off":        "OFF",
+			"unique_id":          fmt.Sprintf("%d_reachable", device.SerialNumber()),
+		}
+		addMsg, err := json.Marshal(reachable)
+		if err != nil {
+			return errors.WithStack(err)
+		}
+		fn(fmt.Sprintf("%s/binary_sensor/%s_reachable/config",
+			discoveryPrefix, deviceID), string(addMsg), "")
+	}
+
 	return nil
 }

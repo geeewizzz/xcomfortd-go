@@ -15,6 +15,11 @@ type Interface struct {
 	txCommandChan chan request
 	txSemaphore   *semaphore.Weighted
 
+	// Identical TX commands in progress, so a repeat joins the first
+	// instead of queueing behind it.
+	txMutex    sync.Mutex
+	txInFlight map[string]*txCall
+
 	// config command queue
 	configCommandChan chan request
 	configMutex       sync.Mutex
@@ -80,6 +85,9 @@ type Handler interface {
 	InternalTemperature(device *Device, centigrade int)
 	// Rssi updated
 	Rssi(device *Device, rssi int)
+	// Device became reachable (acknowledged a command or sent something)
+	// or unreachable (a command went unacknowledged, even after retrying)
+	Reachable(device *Device, reachable bool)
 	// Datapoint list changed
 	DPLChanged()
 }

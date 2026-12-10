@@ -22,6 +22,9 @@ type Device struct {
 	// Unix nanoseconds of the last message from this device. Written by
 	// the event loop, read by status requests, so accessed atomically.
 	lastHeard int64
+
+	// reachUnknown, reachYes or reachNo; see reachability.go.
+	reach atomic.Int32
 }
 
 func (d *Device) IsSwitchingActuator() bool {
@@ -129,7 +132,7 @@ func (d *Device) setName(name string) {
 }
 
 func (d *Device) setRssi(h Handler, rssi SignalStrength) {
-	atomic.StoreInt64(&d.lastHeard, time.Now().UnixNano())
+	d.heard(h)
 	d.rssi = rssi
 	h.Rssi(d, int(rssi))
 }
@@ -163,7 +166,7 @@ func (d *Device) extendedStatus(h Handler, data []byte) error {
 		return errMsgNotHandled
 	}
 
-	atomic.StoreInt64(&d.lastHeard, time.Now().UnixNano())
+	d.heard(h)
 	d.subtype = data[1]
 	d.subtypeKnown = true
 	switch {

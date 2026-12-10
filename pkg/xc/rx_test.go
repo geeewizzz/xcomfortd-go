@@ -88,7 +88,7 @@ func TestRXShortStatus(t *testing.T) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !reflect.DeepEqual(h.calls, []string{"Rssi 1001 65", "Battery 1001 0"}) {
+	if !reflect.DeepEqual(h.calls, []string{"Reachable 1001 true", "Rssi 1001 65", "Battery 1001 0"}) {
 		t.Errorf("calls = %q", h.calls)
 	}
 }

@@ -3,6 +3,7 @@ package xc
 import (
 	"bytes"
 	"encoding/binary"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -338,5 +339,104 @@ func TestReplayStatusSweepLateReply(t *testing.T) {
 	}
 	if got := h.lines(); len(got) != 1 || got[0] != "StatusBool 14 true" {
 		t.Errorf("callbacks = %q", got)
+	}
+}
+
+// A command repeated while the first is still in progress joins it
+// instead of being sent again afterwards.
+func TestReplaySameCommandJoinsInFlight(t *testing.T) {
+	release := make(chan struct{})
+	s := &stickResponder{onTX: func(frame []byte) [][]byte {
+		<-release
+		return [][]byte{okMRF(frame)}
+	}}
+	var dp *Datapoint
+	_, stick, ctx := running(t, &recordingHandler{}, s.respond, func(i *Interface) {
+		dp = addDatapoint(i, 24, 24, DT_CSAx_01, 0)
+	})
+
+	errs := make(chan error, 2)
+	go func() { _, err := dp.Switch(ctx, false); errs <- err }()
+	time.Sleep(100 * time.Millisecond)
+	go func() { _, err := dp.Switch(ctx, false); errs <- err }()
+	time.Sleep(100 * time.Millisecond)
+	close(release)
+
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("Switch() = %v", err)
+		}
+	}
+	if n := len(stick.frames()); n != 1 {
+		t.Errorf("sent %d frames, want 1: %x", n, stick.frames())
+	}
+}
+
+// After a command goes unacknowledged even with retries, the device is
+// reported unreachable and later commands are tried once, until the
+// device is heard from again.
+func TestReplayUnreachableDevice(t *testing.T) {
+	old := noAckBackoff
+	noAckBackoff = func(int) time.Duration { return time.Millisecond }
+	t.Cleanup(func() { noAckBackoff = old })
+
+	var answer atomic.Bool
+	s := &stickResponder{onTX: func(frame []byte) [][]byte {
+		if answer.Load() {
+			return [][]byte{{0xc3, MGW_STT_OK, STATUS_OK_MRF, frame[len(frame)-1], STATUS_DATA_OKMRF_ACK_DIRECT, 0, 0}}
+		}
+		return [][]byte{{0xc3, MCI_STT_ERROR, MCI_STS_NO_ACK, frame[len(frame)-1], 0, 0, 0}}
+	}}
+	h := &recordingHandler{}
+	var dp *Datapoint
+	_, stick, ctx := running(t, h, s.respond, func(i *Interface) {
+		dp = addDatapoint(i, 24, 5733583, DT_CSAx_01, 0)
+	})
+
+	if _, err := dp.Switch(ctx, false); err == nil {
+		t.Fatal("first Switch() succeeded, want no-ack error")
+	}
+	if n := len(stick.frames()); n != 1+commandRetries {
+		t.Errorf("first command sent %d frames, want %d", n, 1+commandRetries)
+	}
+	if _, err := dp.Switch(ctx, false); err == nil {
+		t.Fatal("second Switch() succeeded, want no-ack error")
+	}
+	if n := len(stick.frames()); n != 2+commandRetries {
+		t.Errorf("second command sent %d more frames, want 1", n-1-commandRetries)
+	}
+
+	// The actuator reports its status: reachable again, retries back on.
+	stick.inject([]byte{0xc1, 24, 0x70, 0, 0, 0, 0, 0, 0, 0x39, 0x10, 0})
+	for deadline := time.Now().Add(2 * time.Second); dp.device.unreachable(); {
+		if time.Now().After(deadline) {
+			t.Fatal("still unreachable after hearing from the device")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	answer.Store(true)
+	if _, err := dp.Switch(ctx, true); err != nil {
+		t.Fatalf("Switch() = %v", err)
+	}
+
+	want := []string{"Reachable 5733583 false", "Reachable 5733583 true"}
+	if got := h.reachability(); !reflect.DeepEqual(got, want) {
+		t.Errorf("reachability = %q, want %q", got, want)
+	}
+}
+
+func TestAcknowledged(t *testing.T) {
+	for ack, want := range map[byte]bool{
+		STATUS_DATA_OKMRF_NOINFO:     false,
+		STATUS_DATA_OKMRF_ACK_DIRECT: true,
+		STATUS_DATA_OKMRF_ACK_ROUTED: true,
+		STATUS_DATA_OKMRF_ACK:        true,
+		STATUS_DATA_OKMRF_ACK_BM:     true,
+		STATUS_DATA_OKMRF_DPREMOVED:  false,
+	} {
+		if got := acknowledged(ack); got != want {
+			t.Errorf("acknowledged(%#x) = %v, want %v", ack, got, want)
+		}
 	}
 }
